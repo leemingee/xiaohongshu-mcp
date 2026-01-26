@@ -13,7 +13,9 @@
    python3 /Users/yoyo/src/xiaohongshu-mcp/leemingee/tools/xhs_research.py \
      --queries /Users/yoyo/src/xiaohongshu-mcp/leemingee/tools/queries.example.txt \
      --search-name 2025湾区收入 \
-     --mcp-url http://localhost:18060/mcp
+     --mcp-url http://localhost:18060/mcp \
+     --filters-file /Users/yoyo/src/xiaohongshu-mcp/leemingee/tools/search_filters.json \
+     --extra-queries /Users/yoyo/src/xiaohongshu-mcp/leemingee/tools/queries.expand.txt
    ```
    Optional: limit results per query:
    ```bash

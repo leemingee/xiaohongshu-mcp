@@ -22,6 +22,7 @@ Top level:
 - `finished_at` (ISO timestamp | null)
 - `totals` (object)
   - `queries` (int)
+  - `passes` (int)
   - `unique_feeds` (int)
   - `valid` (int)
   - `partial` (int)
@@ -35,6 +36,8 @@ Item fields:
 - `xsec_token` (string)
 - `source_url` (string)
 - `title` (string)
+- `query` (string)
+- `filter` (object | null)
 - `status` (VALID | PARTIAL | INVALID)
 - `images` (object: total/ok/failed)
 - `errors` (array of error objects)
@@ -67,3 +70,6 @@ Error object:
 
 ## Query Limits
 - `--max-per-query` limits the number of note items used per query to reduce load.
+
+## Search Quality
+- Use filter presets (sort/time) and query expansion for multi-pass collection.

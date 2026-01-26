@@ -35,6 +35,17 @@ def load_queries(path):
     return queries
 
 
+def load_filters(path):
+    if not path:
+        return [{"name": "default", "params": {}}]
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    filters = data.get("filters", [])
+    if not filters:
+        return [{"name": "default", "params": {}}]
+    return filters
+
+
 def http_post_json(url, payload, headers=None, timeout=30):
     parsed = urlparse(url)
     conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=timeout)
@@ -193,6 +204,7 @@ def dedupe_feed_items(items):
 def recompute_totals(items, total_queries):
     totals = {
         "queries": total_queries,
+        "passes": 0,
         "unique_feeds": 0,
         "valid": 0,
         "partial": 0,
@@ -226,13 +238,19 @@ def main():
     parser.add_argument("--mcp-url", default=DEFAULT_MCP_URL)
     parser.add_argument("--storage-root", default=DEFAULT_STORAGE_ROOT)
     parser.add_argument("--max-per-query", type=int, default=DEFAULT_MAX_PER_QUERY)
+    parser.add_argument("--filters-file", default=None)
+    parser.add_argument("--extra-queries", default=None)
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
 
     queries = load_queries(args.queries)
+    if args.extra_queries:
+        queries.extend(load_queries(args.extra_queries))
     if not queries:
         print("No queries found")
         sys.exit(1)
+
+    filters = load_filters(args.filters_file)
 
     out_root = Path(args.storage_root) / args.search_name
     ensure_dir(out_root)
@@ -252,6 +270,7 @@ def main():
             "finished_at": None,
             "totals": {
                 "queries": 0,
+                "passes": 0,
                 "unique_feeds": 0,
                 "valid": 0,
                 "invalid": 0,
@@ -276,33 +295,41 @@ def main():
 
     all_items = []
     index["totals"]["queries"] = len(queries)
+    index["totals"]["passes"] = len(queries) * len(filters)
 
+    pass_id = 0
     for qi, q in enumerate(queries, 1):
-        log_line(run_log, f"search start query={q}")
-        data, err, session_id = call_with_retry(
-            args.mcp_url,
-            session_id,
-            "search_feeds",
-            {"keyword": q},
-            req_id=10 + qi,
-            timeout=90,
-            retries=2,
-            backoff_sec=1,
-            err_log=err_log,
-            context=f"search query={q}",
-        )
-        if err:
-            continue
-        feeds = data.get("feeds", [])
-        query_items = []
-        for item in feeds:
-            if not is_note_item(item):
+        for fobj in filters:
+            pass_id += 1
+            fname = fobj.get("name", "default")
+            fparams = fobj.get("params", {})
+            log_line(run_log, f"search start query={q} filter={fname}")
+            data, err, session_id = call_with_retry(
+                args.mcp_url,
+                session_id,
+                "search_feeds",
+                {"keyword": q, "filters": fparams},
+                req_id=10 + pass_id,
+                timeout=90,
+                retries=2,
+                backoff_sec=1,
+                err_log=err_log,
+                context=f"search query={q} filter={fname}",
+            )
+            if err:
                 continue
-            query_items.append(item)
-        if args.max_per_query and len(query_items) > args.max_per_query:
-            query_items = query_items[: args.max_per_query]
-        all_items.extend(query_items)
-        log_line(run_log, f"search done query={q} items={len(feeds)}")
+            feeds = data.get("feeds", [])
+            query_items = []
+            for item in feeds:
+                if not is_note_item(item):
+                    continue
+                item["_query"] = q
+                item["_filter"] = {"name": fname, "params": fparams}
+                query_items.append(item)
+            if args.max_per_query and len(query_items) > args.max_per_query:
+                query_items = query_items[: args.max_per_query]
+            all_items.extend(query_items)
+            log_line(run_log, f"search done query={q} filter={fname} items={len(feeds)}")
 
     unique_items, duplicates = dedupe_feed_items(all_items)
     index["totals"]["unique_feeds"] = len(unique_items)
@@ -319,6 +346,8 @@ def main():
 
         xsec_token = item.get("xsecToken")
         title = item.get("noteCard", {}).get("displayTitle", "")
+        query_used = item.get("_query", "")
+        filter_used = item.get("_filter", None)
         source_url = make_source_url(feed_id, xsec_token)
         item_dir = items_dir / feed_id
         ensure_dir(item_dir)
@@ -410,7 +439,8 @@ def main():
 
             with open(item_dir / "source.json", "w", encoding="utf-8") as f:
                 json.dump({
-                    "query": args.search_name,
+                    "query": query_used,
+                    "filter": filter_used,
                     "source_url": source_url,
                     "feed_id": feed_id,
                     "xsec_token": xsec_token,
@@ -422,6 +452,8 @@ def main():
             "xsec_token": xsec_token,
             "source_url": source_url,
             "title": title,
+            "query": query_used,
+            "filter": filter_used,
             "status": status,
             "images": {"total": images_total, "ok": images_ok, "failed": images_failed},
             "errors": [],

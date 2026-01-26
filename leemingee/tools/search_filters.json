@@ -1,0 +1,8 @@
+{
+  "filters": [
+    {"name": "default", "params": {}},
+    {"name": "latest_1w", "params": {"sort_by": "最新", "publish_time": "一周内"}},
+    {"name": "most_liked_6m", "params": {"sort_by": "最多点赞", "publish_time": "半年内"}},
+    {"name": "most_saved_6m", "params": {"sort_by": "最多收藏", "publish_time": "半年内"}}
+  ]
+}

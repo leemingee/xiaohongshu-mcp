@@ -5,6 +5,7 @@
   "finished_at": "2026-01-26T12:10:00",
   "totals": {
     "queries": 2,
+    "passes": 4,
     "unique_feeds": 3,
     "valid": 2,
     "partial": 1,
@@ -18,6 +19,8 @@
       "xsec_token": "ABLXMV...",
       "source_url": "https://www.xiaohongshu.com/explore/695b898e000000000a02f0b6?xsec_token=ABLXMV...&xsec_source=pc_feed",
       "title": "年年岁岁花相似 岁岁年年人不同",
+      "query": "2025湾区收入",
+      "filter": {"name": "latest_1w", "params": {"sort_by": "最新", "publish_time": "一周内"}},
       "status": "VALID",
       "images": {"total": 3, "ok": 3, "failed": 0},
       "errors": []

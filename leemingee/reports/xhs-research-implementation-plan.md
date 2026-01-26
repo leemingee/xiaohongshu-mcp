@@ -20,6 +20,8 @@ Deliverables:
 Tasks:
 1) Task A — Client pipeline script
    - Implement search → dedupe → detail → image download
+   - Support multiple passes via filter presets (sort/time)
+   - Support query expansion (extra queries file)
    - Store per-feed folders and index
    - Basic retries and error handling
    - Deliverable: `leemingee/tools/xhs_research.py`
@@ -38,12 +40,14 @@ Tasks:
 
 4) Task D — Logging
    - `run.log` and `errors.log` with timestamps
+   - Record query + filter per item for provenance
    - Deliverable: logging section in `leemingee/specs/xhs_index_schema.md`
 
 Definition of Done (Phase 1):
 - For a small query list, all valid notes stored with metadata/text/images
 - All failures are recorded without stopping the run
 - Index reflects VALID/PARTIAL/INVALID correctly
+ - Query expansion + filter passes produce deduped dataset
 
 ---
 
@@ -63,6 +67,11 @@ Tasks:
    - Re-init session for detail failures
    - Backoff and limited retries per step
    - Deliverable: updated retry config
+
+4) Search quality improvements
+   - Filter presets (newest/most liked/time window)
+   - Multi-pass collection with dedupe
+   - Deliverable: `leemingee/tools/search_filters.json`
 
 Definition of Done (Phase 2):
 - Re-run safely on same dataset
@@ -94,4 +103,3 @@ Tasks:
 Deliverables:
 - Scheduler and config
 - Expanded index/report
-
