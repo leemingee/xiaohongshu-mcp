@@ -42,3 +42,8 @@ test_*.sh
 
 # Cookies files (contain sensitive login information)
 cookies.json
+
+# Local research artifacts
+leemingee/.venv/
+leemingee/**/__pycache__/
+leemingee/mcp.log
