@@ -1,0 +1,26 @@
+{
+  "search_name": "sample",
+  "run_id": "run_1700000000",
+  "started_at": "2026-01-26T12:00:00",
+  "finished_at": "2026-01-26T12:10:00",
+  "totals": {
+    "queries": 2,
+    "unique_feeds": 3,
+    "valid": 2,
+    "partial": 1,
+    "invalid": 0,
+    "images_ok": 5,
+    "images_failed": 1
+  },
+  "items": [
+    {
+      "feed_id": "695b898e000000000a02f0b6",
+      "xsec_token": "ABLXMV...",
+      "source_url": "https://www.xiaohongshu.com/explore/695b898e000000000a02f0b6?xsec_token=ABLXMV...&xsec_source=pc_feed",
+      "title": "年年岁岁花相似 岁岁年年人不同",
+      "status": "VALID",
+      "images": {"total": 3, "ok": 3, "failed": 0},
+      "errors": []
+    }
+  ]
+}
