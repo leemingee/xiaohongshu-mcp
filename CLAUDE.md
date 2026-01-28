@@ -87,3 +87,29 @@ python3 leemingee/tools/generate_viewer.py ~/Downloads/xhs-research/{search-name
 # 打开浏览器查看
 open ~/Downloads/xhs-research/{search-name}/viewer.html
 ```
+
+### 运营经验 (Operational Learnings)
+
+**时间预估：**
+- 10 topics × 30 posts ≈ 230-300 篇（去重后）
+- 每篇约 10 秒（fetch detail + download images）
+- 总耗时约 **25-35 分钟**
+
+**长时间任务监控：**
+```bash
+# 检查进度（每 5-10 分钟）
+ls ~/Downloads/xhs-research/{search-name}/items/ | wc -l
+tail -5 ~/Downloads/xhs-research/{search-name}/run.log
+```
+
+**典型工作流：**
+1. 用户给主题描述 → AI 生成 10 个中文搜索词
+2. 创建 query 文件 → 运行 `xhs_research.py`（后台）
+3. 定期 check 进度（`run.log` 和 items 数量）
+4. 完成后生成 viewer → 打开浏览器
+
+**注意事项：**
+- MCP Server 必须运行中（`curl localhost:18060/health`）
+- 搜索词**必须中文**，英文无效
+- 去重机制会减少实际下载数量（正常现象）
+- 100% 成功率说明 pipeline 稳定
