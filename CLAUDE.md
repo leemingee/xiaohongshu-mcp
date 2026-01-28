@@ -113,3 +113,35 @@ tail -5 ~/Downloads/xhs-research/{search-name}/run.log
 - 搜索词**必须中文**，英文无效
 - 去重机制会减少实际下载数量（正常现象）
 - 100% 成功率说明 pipeline 稳定
+
+### 省 Token 技巧 (Cost Saving)
+
+**1. 直接给完整指令，不要让 AI 探索：**
+```
+❌ "帮我研究一下 daytrade"
+✅ "搜索 daytrade 入门，生成 10 个中文 query，运行 xhs_research.py，完成后生成 viewer"
+```
+
+**2. 长任务启动后，自己手动 check：**
+```bash
+# AI 启动任务后，你自己跑这些命令 check
+ls ~/Downloads/xhs-research/{name}/items/ | wc -l
+tail -5 ~/Downloads/xhs-research/{name}/run.log
+```
+
+**3. 复用已有 query 文件：**
+```bash
+# 直接指定现有 query 文件，不用 AI 重新生成
+python3 leemingee/tools/xhs_research.py \
+  --queries leemingee/tools/queries/daytrade_beginner.txt \
+  --search-name "daytrade研究v2"
+```
+
+**4. 一句话启动（最省 token）：**
+```
+"用 daytrade_beginner.txt 搜索，search-name 叫 xxx，完成后生成 viewer 打开"
+```
+
+**已有 Query 文件：**
+- `leemingee/tools/queries/daytrade_beginner.txt` - 日内交易入门
+- `leemingee/tools/queries/2025_investment_summary.txt` - 投资总结
