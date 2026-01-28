@@ -279,16 +279,7 @@ func (s *AppServer) handleSearchFeeds(ctx context.Context, args SearchFeedsArgs)
 
 	logrus.Infof("MCP: 搜索Feeds - 关键词: %s", args.Keyword)
 
-	// 将 MCP 的 FilterOption 转换为 xiaohongshu.FilterOption
-	filter := xiaohongshu.FilterOption{
-		SortBy:      args.Filters.SortBy,
-		NoteType:    args.Filters.NoteType,
-		PublishTime: args.Filters.PublishTime,
-		SearchScope: args.Filters.SearchScope,
-		Location:    args.Filters.Location,
-	}
-
-	result, err := s.xiaohongshuService.SearchFeeds(ctx, args.Keyword, filter)
+	uiFilter, postFilter, err := buildSearchFilters(args.Filters)
 	if err != nil {
 		return &MCPToolResult{
 			Content: []MCPContent{{
@@ -297,6 +288,24 @@ func (s *AppServer) handleSearchFeeds(ctx context.Context, args SearchFeedsArgs)
 			}},
 			IsError: true,
 		}
+	}
+
+	maxPages := normalizeMaxPages(args.MaxPages)
+
+	result, err := s.xiaohongshuService.SearchFeeds(ctx, args.Keyword, maxPages, uiFilter)
+	if err != nil {
+		return &MCPToolResult{
+			Content: []MCPContent{{
+				Type: "text",
+				Text: "搜索Feeds失败: " + err.Error(),
+			}},
+			IsError: true,
+		}
+	}
+
+	if result != nil {
+		result.Feeds = applySearchPostFilter(result.Feeds, postFilter)
+		result.Count = len(result.Feeds)
 	}
 
 	// 格式化输出，转换为JSON字符串

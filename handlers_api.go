@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/xpzouying/xiaohongshu-mcp/cookies"
 	"github.com/xpzouying/xiaohongshu-mcp/xiaohongshu"
@@ -137,7 +138,8 @@ func (s *AppServer) listFeedsHandler(c *gin.Context) {
 // searchFeedsHandler 搜索Feeds
 func (s *AppServer) searchFeedsHandler(c *gin.Context) {
 	var keyword string
-	var filters xiaohongshu.FilterOption
+	var filters SearchFeedsFilter
+	maxPages := 1
 
 	switch c.Request.Method {
 	case http.MethodPost:
@@ -150,8 +152,16 @@ func (s *AppServer) searchFeedsHandler(c *gin.Context) {
 		}
 		keyword = searchReq.Keyword
 		filters = searchReq.Filters
+		if searchReq.MaxPages > 0 {
+			maxPages = searchReq.MaxPages
+		}
 	default:
 		keyword = c.Query("keyword")
+		if maxPagesRaw := c.Query("max_pages"); maxPagesRaw != "" {
+			if parsed, err := strconv.Atoi(maxPagesRaw); err == nil {
+				maxPages = parsed
+			}
+		}
 	}
 
 	if keyword == "" {
@@ -160,12 +170,25 @@ func (s *AppServer) searchFeedsHandler(c *gin.Context) {
 		return
 	}
 
+	uiFilter, postFilter, err := buildSearchFilters(filters)
+	if err != nil {
+		respondError(c, http.StatusBadRequest, "INVALID_FILTERS",
+			"筛选参数错误", err.Error())
+		return
+	}
+
 	// 搜索 Feeds
-	result, err := s.xiaohongshuService.SearchFeeds(c.Request.Context(), keyword, filters)
+	maxPages = normalizeMaxPages(maxPages)
+	result, err := s.xiaohongshuService.SearchFeeds(c.Request.Context(), keyword, maxPages, uiFilter)
 	if err != nil {
 		respondError(c, http.StatusInternalServerError, "SEARCH_FEEDS_FAILED",
 			"搜索Feeds失败", err.Error())
 		return
+	}
+
+	if result != nil {
+		result.Feeds = applySearchPostFilter(result.Feeds, postFilter)
+		result.Count = len(result.Feeds)
 	}
 
 	c.Set("account", "ai-report")

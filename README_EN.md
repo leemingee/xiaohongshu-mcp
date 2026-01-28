@@ -688,7 +688,7 @@ After successful connection, you can use the following MCP tools:
 - `publish_with_video` - Publish video content to RedNote (required: title, content, video)
   - `video`: Only supports local video file absolute paths
 - `list_feeds` - Get RedNote homepage recommendation list (no parameters)
-- `search_feeds` - Search RedNote content (required: keyword)
+- `search_feeds` - Search RedNote content (required: keyword, optional: max_pages, filters)
 - `get_feed_detail` - Get post details (required: feed_id, xsec_token)
 - `post_comment_to_feed` - Post comments to RedNote posts (required: feed_id, xsec_token, content)
 - `user_profile` - Get user profile information (required: user_id, xsec_token)

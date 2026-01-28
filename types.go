@@ -1,7 +1,5 @@
 package main
 
-import "github.com/xpzouying/xiaohongshu-mcp/xiaohongshu"
-
 // HTTP API 响应类型
 
 // ErrorResponse 错误响应
@@ -55,8 +53,29 @@ type FeedDetailRequest struct {
 }
 
 type SearchFeedsRequest struct {
-	Keyword string                   `json:"keyword" binding:"required"`
-	Filters xiaohongshu.FilterOption `json:"filters,omitempty"`
+	Keyword  string            `json:"keyword" binding:"required"`
+	MaxPages int               `json:"max_pages,omitempty"`
+	Filters  SearchFeedsFilter `json:"filters,omitempty"`
+}
+
+// SearchFeedsFilter 搜索筛选参数
+type SearchFeedsFilter struct {
+	PublishTime string             `json:"publish_time,omitempty" jsonschema:"发布时间: 一周内|半年内|一年内（支持最近一周/最近六个月/最近一年）"`
+	Views       *ViewsFilter       `json:"views,omitempty" jsonschema:"浏览量过滤（使用点赞数作为近似）"`
+	Interaction *InteractionFilter `json:"interaction,omitempty" jsonschema:"互动指标筛选"`
+}
+
+// ViewsFilter 浏览量筛选（近似）
+type ViewsFilter struct {
+	Min int64 `json:"min,omitempty" jsonschema:"最低浏览量（使用点赞数作为近似）"`
+}
+
+// InteractionFilter 互动指标筛选
+type InteractionFilter struct {
+	SortBy      string `json:"sort_by,omitempty" jsonschema:"排序依据: most_liked|most_collected|most_commented"`
+	MinLikes    int64  `json:"min_likes,omitempty" jsonschema:"最低点赞数"`
+	MinCollects int64  `json:"min_collects,omitempty" jsonschema:"最低收藏数"`
+	MinComments int64  `json:"min_comments,omitempty" jsonschema:"最低评论数"`
 }
 
 // FeedDetailResponse Feed详情响应

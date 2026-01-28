@@ -20,10 +20,7 @@ type SearchResult struct {
 // FilterOption 筛选选项结构体
 type FilterOption struct {
 	SortBy      string `json:"sort_by,omitempty" jsonschema:"排序依据: 综合|最新|最多点赞|最多评论|最多收藏,默认为'综合'"`
-	NoteType    string `json:"note_type,omitempty" jsonschema:"笔记类型: 不限|视频|图文,默认为'不限'"`
-	PublishTime string `json:"publish_time,omitempty" jsonschema:"发布时间: 不限|一天内|一周内|半年内,默认为'不限'"`
-	SearchScope string `json:"search_scope,omitempty" jsonschema:"搜索范围: 不限|已看过|未看过|已关注,默认为'不限'"`
-	Location    string `json:"location,omitempty" jsonschema:"位置距离: 不限|同城|附近,默认为'不限'"`
+	PublishTime string `json:"publish_time,omitempty" jsonschema:"发布时间: 不限|一周内|半年内|一年内,默认为'不限'"`
 }
 
 // internalFilterOption 内部使用的筛选选项(基于索引)
@@ -79,38 +76,15 @@ func convertToInternalFilters(filter FilterOption) ([]internalFilterOption, erro
 		internalFilters = append(internalFilters, internal)
 	}
 
-	// 处理笔记类型
-	if filter.NoteType != "" {
-		internal, err := findInternalOption(2, filter.NoteType)
-		if err != nil {
-			return nil, fmt.Errorf("笔记类型错误: %w", err)
-		}
-		internalFilters = append(internalFilters, internal)
-	}
-
 	// 处理发布时间
 	if filter.PublishTime != "" {
+		if filter.PublishTime == "一年内" {
+			// UI 不支持一年内过滤，留给客户端基于详情时间后置过滤
+			return internalFilters, nil
+		}
 		internal, err := findInternalOption(3, filter.PublishTime)
 		if err != nil {
 			return nil, fmt.Errorf("发布时间错误: %w", err)
-		}
-		internalFilters = append(internalFilters, internal)
-	}
-
-	// 处理搜索范围
-	if filter.SearchScope != "" {
-		internal, err := findInternalOption(4, filter.SearchScope)
-		if err != nil {
-			return nil, fmt.Errorf("搜索范围错误: %w", err)
-		}
-		internalFilters = append(internalFilters, internal)
-	}
-
-	// 处理位置距离
-	if filter.Location != "" {
-		internal, err := findInternalOption(5, filter.Location)
-		if err != nil {
-			return nil, fmt.Errorf("位置距离错误: %w", err)
 		}
 		internalFilters = append(internalFilters, internal)
 	}
@@ -165,7 +139,7 @@ func NewSearchAction(page *rod.Page) *SearchAction {
 	return &SearchAction{page: pp}
 }
 
-func (s *SearchAction) Search(ctx context.Context, keyword string, filters ...FilterOption) ([]Feed, error) {
+func (s *SearchAction) Search(ctx context.Context, keyword string, maxPages int, filters ...FilterOption) ([]Feed, error) {
 	page := s.page.Context(ctx)
 
 	searchURL := makeSearchURL(keyword)
@@ -214,7 +188,8 @@ func (s *SearchAction) Search(ctx context.Context, keyword string, filters ...Fi
 		page.MustWait(`() => window.__INITIAL_STATE__ !== undefined`)
 	}
 
-	result := page.MustEval(`() => {
+	getFeeds := func() (string, error) {
+		result := page.MustEval(`() => {
 		if (window.__INITIAL_STATE__ &&
 		    window.__INITIAL_STATE__.search &&
 		    window.__INITIAL_STATE__.search.feeds) {
@@ -227,8 +202,33 @@ func (s *SearchAction) Search(ctx context.Context, keyword string, filters ...Fi
 		return "";
 	}`).String()
 
-	if result == "" {
-		return nil, errors.ErrNoFeeds
+		if result == "" {
+			return "", errors.ErrNoFeeds
+		}
+		return result, nil
+	}
+
+	mergeFeeds := func(all map[string]Feed, incoming []Feed) {
+		for _, f := range incoming {
+			if f.ID == "" {
+				continue
+			}
+			if _, exists := all[f.ID]; !exists {
+				all[f.ID] = f
+			}
+		}
+	}
+
+	if maxPages <= 0 {
+		maxPages = 1
+	}
+	if maxPages > 3 {
+		maxPages = 3
+	}
+
+	result, err := getFeeds()
+	if err != nil {
+		return nil, err
 	}
 
 	var feeds []Feed
@@ -236,7 +236,34 @@ func (s *SearchAction) Search(ctx context.Context, keyword string, filters ...Fi
 		return nil, fmt.Errorf("failed to unmarshal feeds: %w", err)
 	}
 
-	return feeds, nil
+	allFeeds := map[string]Feed{}
+	mergeFeeds(allFeeds, feeds)
+
+	for pageNum := 2; pageNum <= maxPages; pageNum++ {
+		page.MustEval(`() => { window.scrollTo(0, document.body.scrollHeight); }`)
+		page.MustWaitStable()
+		page.MustWait(`() => window.__INITIAL_STATE__ !== undefined`)
+
+		nextResult, nerr := getFeeds()
+		if nerr != nil {
+			break
+		}
+		var nextFeeds []Feed
+		if err := json.Unmarshal([]byte(nextResult), &nextFeeds); err != nil {
+			break
+		}
+		prevCount := len(allFeeds)
+		mergeFeeds(allFeeds, nextFeeds)
+		if len(allFeeds) == prevCount {
+			break
+		}
+	}
+
+	out := make([]Feed, 0, len(allFeeds))
+	for _, f := range allFeeds {
+		out = append(out, f)
+	}
+	return out, nil
 }
 
 func makeSearchURL(keyword string) string {

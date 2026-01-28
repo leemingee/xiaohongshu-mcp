@@ -23,7 +23,7 @@ func TestSearch(t *testing.T) {
 
 	action := NewSearchAction(page)
 
-	feeds, err := action.Search(context.Background(), "Kimi")
+	feeds, err := action.Search(context.Background(), "Kimi", 1)
 	require.NoError(t, err)
 	require.NotEmpty(t, feeds, "feeds should not be empty")
 
@@ -37,7 +37,7 @@ func TestSearch(t *testing.T) {
 
 func TestSearchWithFilters(t *testing.T) {
 
-	//t.Skip("SKIP: 测试筛选功能")
+	t.Skip("SKIP: 需要登录环境")
 
 	b := browser.NewBrowser(false)
 	defer b.Close()
@@ -51,11 +51,11 @@ func TestSearchWithFilters(t *testing.T) {
 
 	// 使用新的 FilterOption 结构
 	filter := FilterOption{
-		NoteType:    "图文",
-		PublishTime: "一天内",
+		SortBy:      "最多点赞",
+		PublishTime: "一周内",
 	}
 
-	feeds, err := action.Search(context.Background(), "dn432", filter)
+	feeds, err := action.Search(context.Background(), "dn432", 1, filter)
 	require.NoError(t, err)
 	require.NotEmpty(t, feeds, "feeds should not be empty")
 
@@ -70,8 +70,8 @@ func TestSearchWithFilters(t *testing.T) {
 func TestFilterValidation(t *testing.T) {
 	// 测试有效的筛选选项转换
 	validFilter := FilterOption{
-		NoteType:    "图文",
-		PublishTime: "一天内",
+		SortBy:      "最新",
+		PublishTime: "一周内",
 	}
 	internalFilters, err := convertToInternalFilters(validFilter)
 	require.NoError(t, err)
@@ -85,7 +85,7 @@ func TestFilterValidation(t *testing.T) {
 
 	// 测试无效的筛选值
 	invalidFilter := FilterOption{
-		NoteType: "不存在的类型",
+		SortBy: "不存在的排序",
 	}
 	_, err = convertToInternalFilters(invalidFilter)
 	require.Error(t, err)
@@ -93,13 +93,10 @@ func TestFilterValidation(t *testing.T) {
 
 	// 测试所有有效的筛选选项
 	allFilters := FilterOption{
-		SortBy:      "最新",
-		NoteType:    "视频",
-		PublishTime: "一周内",
-		SearchScope: "已关注",
-		Location:    "同城",
+		SortBy:      "最多收藏",
+		PublishTime: "半年内",
 	}
 	internalFilters, err = convertToInternalFilters(allFilters)
 	require.NoError(t, err)
-	require.Len(t, internalFilters, 5)
+	require.Len(t, internalFilters, 2)
 }

@@ -12,7 +12,7 @@ import http.client
 
 DEFAULT_MCP_URL = "http://localhost:18060/mcp"
 DEFAULT_STORAGE_ROOT = os.path.expanduser("~/Downloads/xhs-research")
-DEFAULT_MAX_PER_QUERY = 20
+DEFAULT_MAX_PER_QUERY = 30
 
 
 def now_ts():
@@ -238,6 +238,7 @@ def main():
     parser.add_argument("--mcp-url", default=DEFAULT_MCP_URL)
     parser.add_argument("--storage-root", default=DEFAULT_STORAGE_ROOT)
     parser.add_argument("--max-per-query", type=int, default=DEFAULT_MAX_PER_QUERY)
+    parser.add_argument("--max-pages", type=int, default=1)
     parser.add_argument("--filters-file", default=None)
     parser.add_argument("--extra-queries", default=None)
     parser.add_argument("--resume", action="store_true")
@@ -251,6 +252,11 @@ def main():
         sys.exit(1)
 
     filters = load_filters(args.filters_file)
+    max_pages = args.max_pages
+    if max_pages <= 0:
+        max_pages = 1
+    if max_pages > 3:
+        max_pages = 3
 
     out_root = Path(args.storage_root) / args.search_name
     ensure_dir(out_root)
@@ -308,7 +314,7 @@ def main():
                 args.mcp_url,
                 session_id,
                 "search_feeds",
-                {"keyword": q, "filters": fparams},
+                {"keyword": q, "max_pages": max_pages, "filters": fparams},
                 req_id=10 + pass_id,
                 timeout=90,
                 retries=2,

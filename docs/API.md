@@ -333,11 +333,12 @@ GET /api/v1/feeds/list
 
 **请求方式一：GET**
 ```
-GET /api/v1/feeds/search?keyword=搜索关键词
+GET /api/v1/feeds/search?keyword=搜索关键词&max_pages=2
 ```
 
 **查询参数:**
 - `keyword` (string, required): 搜索关键词
+- `max_pages` (int, optional): 最大页数，范围 1-3，默认 1
 
 **请求方式二：POST（支持高级筛选）**
 ```
@@ -349,22 +350,30 @@ Content-Type: application/json
 ```json
 {
   "keyword": "搜索关键词",
+  "max_pages": 2,
   "filters": {
-    "sort_by": "综合",
-    "note_type": "不限",
-    "publish_time": "不限",
-    "search_scope": "不限",
-    "location": "不限"
+    "publish_time": "一周内",
+    "views": {
+      "min": 1000
+    },
+    "interaction": {
+      "sort_by": "most_liked",
+      "min_likes": 100,
+      "min_collects": 20,
+      "min_comments": 10
+    }
   }
 }
 ```
 
 **筛选参数说明:**
-- `sort_by` (string, optional): 排序依据，可选值：`综合`(默认) | `最新` | `最多点赞` | `最多评论` | `最多收藏`
-- `note_type` (string, optional): 笔记类型，可选值：`不限`(默认) | `视频` | `图文`
-- `publish_time` (string, optional): 发布时间，可选值：`不限`(默认) | `一天内` | `一周内` | `半年内`
-- `search_scope` (string, optional): 搜索范围，可选值：`不限`(默认) | `已看过` | `未看过` | `已关注`
-- `location` (string, optional): 位置距离，可选值：`不限`(默认) | `同城` | `附近`
+- `publish_time` (string, optional): 发布时间，可选值：`一周内` | `半年内` | `一年内`（支持 `最近一周`/`最近六个月`/`最近一年` 作为别名）
+  - `一年内` 前端 UI 不支持，仅保留作后置筛选标记
+- `views.min` (int, optional): 最低浏览量（使用点赞数作为近似值）
+- `interaction.sort_by` (string, optional): 排序依据，可选值：`most_liked` | `most_collected` | `most_commented`
+- `interaction.min_likes` (int, optional): 最低点赞数
+- `interaction.min_collects` (int, optional): 最低收藏数
+- `interaction.min_comments` (int, optional): 最低评论数
 
 **响应**
 ```json
