@@ -116,32 +116,26 @@ tail -5 ~/Downloads/xhs-research/{search-name}/run.log
 
 ### 省 Token 技巧 (Cost Saving)
 
-**1. 直接给完整指令，不要让 AI 探索：**
-```
-❌ "帮我研究一下 daytrade"
-✅ "搜索 daytrade 入门，生成 10 个中文 query，运行 xhs_research.py，完成后生成 viewer"
-```
+**长任务监控策略：**
 
-**2. 长任务启动后，自己手动 check：**
-```bash
-# AI 启动任务后，你自己跑这些命令 check
-ls ~/Downloads/xhs-research/{name}/items/ | wc -l
-tail -5 ~/Downloads/xhs-research/{name}/run.log
-```
+这个 research 任务需要 25-35 分钟，Claude 不应该频繁轮询浪费 token。
 
-**3. 复用已有 query 文件：**
-```bash
-# 直接指定现有 query 文件，不用 AI 重新生成
-python3 leemingee/tools/xhs_research.py \
-  --queries leemingee/tools/queries/daytrade_beginner.txt \
-  --search-name "daytrade研究v2"
-```
+1. **启动后台任务后，根据预估时间等待：**
+   - 10 topics × 30 posts ≈ 250 篇
+   - 每篇 ~10 秒 → 总共 ~25 分钟
+   - Claude 应该等 20-25 分钟后再 check，不要每 5 分钟 check 一次
 
-**4. 一句话启动（最省 token）：**
-```
-"用 daytrade_beginner.txt 搜索，search-name 叫 xxx，完成后生成 viewer 打开"
-```
+2. **一次性等待完成：**
+   ```python
+   # 用 timeout=1800000 (30分钟) 直接等完成
+   # 不要用短 timeout 然后反复 check
+   ```
 
-**已有 Query 文件：**
-- `leemingee/tools/queries/daytrade_beginner.txt` - 日内交易入门
-- `leemingee/tools/queries/2025_investment_summary.txt` - 投资总结
+3. **或者让用户自己 check：**
+   ```bash
+   # Claude 启动任务后告诉用户这些命令，让用户自己看
+   ls ~/Downloads/xhs-research/{name}/items/ | wc -l
+   tail -5 ~/Downloads/xhs-research/{name}/run.log
+   ```
+
+**总结：长任务启动后，要么一次性等完成，要么让用户自己 check，不要反复轮询。**
