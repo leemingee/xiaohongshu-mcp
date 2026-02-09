@@ -35,6 +35,7 @@
 | 图片下载 | ✅ | 自动下载笔记图片到本地 |
 | 内容保存 | ✅ | content.txt 保存标题+正文 |
 | HTML Viewer | ✅ | `generate_viewer.py` 生成可浏览的 HTML 页面 |
+| Timeline Viewer | ✅ | `generate_timeline_viewer.py` 筛选学习时间线笔记 |
 | AI 生成 Query | ❌ | 待实现（目前需手动创建 query 文件）|
 
 ### 存储结构 (Storage)
@@ -84,8 +85,12 @@ open ~/Downloads/xhs-research/美股研究/viewer.html
 # 生成 HTML 浏览器
 python3 leemingee/tools/generate_viewer.py ~/Downloads/xhs-research/{search-name}
 
+# 生成 Timeline Viewer（筛选学习时间线笔记，按互动量排序）
+python3 leemingee/tools/generate_timeline_viewer.py ~/Downloads/xhs-research/{search-name}
+
 # 打开浏览器查看
 open ~/Downloads/xhs-research/{search-name}/viewer.html
+open ~/Downloads/xhs-research/{search-name}/viewer-timeline.html
 ```
 
 ### 运营经验 (Operational Learnings)

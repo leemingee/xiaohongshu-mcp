@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """生成 Timeline Viewer: 筛选提到学习时间线的笔记，按互动量排序"""
+import argparse
 import json
 import re
 import os
 from pathlib import Path
 from html import escape
-
-RESEARCH_DIR = Path(os.path.expanduser("~/Downloads/xhs-research/日内交易-合并"))
 
 # 时间线相关的正则模式
 TIMELINE_PATTERNS = [
@@ -55,8 +54,14 @@ def get_images(item_dir):
 
 
 def main():
-    items_dir = RESEARCH_DIR / "items"
-    index_path = RESEARCH_DIR / "index.json"
+    parser = argparse.ArgumentParser(description="生成 Timeline Viewer HTML（筛选学习时间线笔记）")
+    parser.add_argument("research_dir", help="研究结果目录路径")
+    parser.add_argument("-o", "--output", help="输出 HTML 文件路径（默认在研究目录下）")
+    args = parser.parse_args()
+
+    research_dir = Path(args.research_dir).expanduser()
+    items_dir = research_dir / "items"
+    index_path = research_dir / "index.json"
 
     with open(index_path, encoding="utf-8") as f:
         index = json.load(f)
@@ -686,7 +691,7 @@ def main():
 </body>
 </html>'''
 
-    output_path = RESEARCH_DIR / "viewer-timeline.html"
+    output_path = Path(args.output) if args.output else research_dir / "viewer-timeline.html"
     with open(output_path, "w", encoding="utf-8") as f:
         f.write(html)
 
