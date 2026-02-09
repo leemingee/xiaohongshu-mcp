@@ -369,8 +369,8 @@ def main():
             {"feed_id": feed_id, "xsec_token": xsec_token, "load_all_comments": False},
             req_id=1000 + idx,
             timeout=120,
-            retries=3,
-            backoff_sec=1,
+            retries=5,
+            backoff_sec=10,
             err_log=err_log,
             context=f"detail feed={feed_id}",
         )
