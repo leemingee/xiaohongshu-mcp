@@ -139,3 +139,35 @@ tail -5 ~/Downloads/xhs-research/{search-name}/run.log
    ```
 
 **总结：长任务启动后，要么一次性等完成，要么让用户自己 check，不要反复轮询。**
+
+### 故障排查经验 (Troubleshooting)
+
+**`feed_detail` 大量 INVALID 问题及修复（2026-02-08）：**
+
+- **症状：** `get_feed_detail` 批量失败，搜索正常但 detail 全部 INVALID
+- **真正根因：** XHS 前端改版为 Vue 3 + Pinia，旧的 `__INITIAL_STATE__` 数据提取方式失效
+  - SSR state 中 key 存在但 value 为空对象 `{}`
+  - 旧代码直接读 `noteDetailMap[feedID]` 拿不到数据
+- **修复方案（已实现）：**
+  1. **主方案**: Vue Router `$router.push()` SPA 内部导航 + fetch/XHR 拦截
+  2. **备选**: 点击首页笔记卡片 + API 拦截
+  3. 拦截 `/api/sns/web/v1/feed` 的实际 API 响应（自带签名，无需自己签名）
+- **关键技术细节：**
+  - XHS API 返回 snake_case（`liked_count`, `url_default`），Go 类型用 camelCase → 需要手动映射
+  - 每次 service 调用创建新 browser（共享 cookies），xsec_token 跨 session 有效
+  - `/explore/{feedID}` URL 全页面导航会重定向到首页，必须用 Vue Router push
+  - XHR 的 `responseText` 可能抛异常，需 try/catch fallback 到 `this.response`
+  - 错误码 300031 = 笔记已删除/不可用，不应重试
+- **代码清理：** `feed_detail.go` 从 1979 行精简到 657 行，删除 5 个废弃实验方法
+
+**合并多个研究集：**
+
+```bash
+# xhs_retry_invalid.py 可重试 INVALID 项
+python3 leemingee/tools/xhs_retry_invalid.py --research-dir ~/Downloads/xhs-research/{name}
+```
+
+**`--resume` 会重新搜索的陷阱：**
+
+- `xhs_research.py --resume` 会重新执行所有搜索 query，然后跳过已有 feed_id
+- 如果只想重试 INVALID 项，用 `xhs_retry_invalid.py` 更高效
