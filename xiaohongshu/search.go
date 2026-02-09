@@ -194,9 +194,20 @@ func (s *SearchAction) Search(ctx context.Context, keyword string, maxPages int,
 		    window.__INITIAL_STATE__.search &&
 		    window.__INITIAL_STATE__.search.feeds) {
 			const feeds = window.__INITIAL_STATE__.search.feeds;
-			const feedsData = feeds.value !== undefined ? feeds.value : feeds._value;
+			const feedsData = feeds._rawValue || feeds._value || feeds.value;
 			if (feedsData) {
-				return JSON.stringify(feedsData);
+				const seen = new WeakSet();
+				try {
+					return JSON.stringify(feedsData, (key, value) => {
+						if (typeof value === "object" && value !== null) {
+							if (seen.has(value)) return undefined;
+							seen.add(value);
+						}
+						return value;
+					});
+				} catch(e) {
+					return "ERR:" + e.message;
+				}
 			}
 		}
 		return "";

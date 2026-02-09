@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -14,34 +12,6 @@ import (
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
 	"github.com/sirupsen/logrus"
-	"github.com/xpzouying/xiaohongshu-mcp/errors"
-)
-
-// ========== 配置常量 ==========
-const (
-	defaultMaxAttempts     = 500
-	stagnantLimit          = 20
-	minScrollDelta         = 10
-	maxClickPerRound       = 3
-	stagnantCheckThreshold = 2 // 达到目标后需要停滞几次才确认
-	largeScrollTrigger     = 5 // 停滞多少次后触发大滚动
-	buttonClickInterval    = 3 // 每隔多少次尝试点击一次按钮
-	finalSprintPushCount   = 15
-)
-
-// 延迟时间配置（毫秒）
-type delayConfig struct {
-	min, max int
-}
-
-var (
-	humanDelayRange   = delayConfig{300, 700}
-	reactionTimeRange = delayConfig{300, 800}
-	hoverTimeRange    = delayConfig{100, 300}
-	readTimeRange     = delayConfig{500, 1200}
-	shortReadRange    = delayConfig{600, 1200}
-	scrollWaitRange   = delayConfig{100, 200}
-	postScrollRange   = delayConfig{300, 500}
 )
 
 // ========== 数据结构 ==========
@@ -78,712 +48,526 @@ func (f *FeedDetailAction) GetFeedDetail(ctx context.Context, feedID, xsecToken 
 
 func (f *FeedDetailAction) GetFeedDetailWithConfig(ctx context.Context, feedID, xsecToken string, loadAllComments bool, config CommentLoadConfig) (*FeedDetailResponse, error) {
 	page := f.page.Context(ctx).Timeout(10 * time.Minute)
-	url := makeFeedDetailURL(feedID, xsecToken)
 
-	logrus.Infof("打开 feed 详情页: %s", url)
+	logrus.Infof("获取笔记详情: feedID=%s", feedID)
 	logrus.Infof("配置: 点击更多=%v, 回复阈值=%d, 最大评论数=%d, 滚动速度=%s",
 		config.ClickMoreReplies, config.MaxRepliesThreshold, config.MaxCommentItems, config.ScrollSpeed)
 
-	// 使用retry-go处理页面导航和DOM稳定等待
-	err := retry.Do(
-		func() error {
-			page.MustNavigate(url)
-			page.MustWaitDOMStable()
-			return nil
-		},
-		retry.Attempts(3),
-		retry.Delay(500*time.Millisecond),
-		retry.MaxJitter(1000*time.Millisecond),
-		retry.OnRetry(func(n uint, err error) {
-			logrus.Debugf("页面导航重试 #%d: %v", n, err)
-		}),
-	)
+	// 方案1: 通过 Vue Router push 导航 + 拦截 API 响应
+	result, err := f.fetchNoteViaNavigateAndCapture(page, feedID, xsecToken)
 	if err != nil {
-		logrus.Errorf("页面导航失败: %v", err)
-		return nil, err
-	}
-	sleepRandom(1000, 1000)
-
-	if err := checkPageAccessible(page); err != nil {
-		return nil, err
-	}
-
-	if loadAllComments {
-		if err := f.loadAllCommentsWithConfig(page, config); err != nil {
-			logrus.Warnf("加载全部评论失败: %v", err)
-		}
-	}
-
-	return f.extractFeedDetail(page, feedID)
-}
-
-// ========== 评论加载器 ==========
-
-type commentLoader struct {
-	page   *rod.Page
-	config CommentLoadConfig
-	stats  *loadStats
-	state  *loadState
-}
-
-type loadStats struct {
-	totalClicked int
-	totalSkipped int
-	attempts     int
-}
-
-type loadState struct {
-	lastCount      int
-	lastScrollTop  int
-	stagnantChecks int
-}
-
-func (f *FeedDetailAction) loadAllCommentsWithConfig(page *rod.Page, config CommentLoadConfig) error {
-	loader := &commentLoader{
-		page:   page,
-		config: config,
-		stats:  &loadStats{},
-		state:  &loadState{},
-	}
-
-	return loader.load()
-}
-
-func (cl *commentLoader) load() error {
-	maxAttempts := cl.calculateMaxAttempts()
-	scrollInterval := getScrollInterval(cl.config.ScrollSpeed)
-
-	logrus.Info("开始加载评论...")
-	scrollToCommentsArea(cl.page)
-	sleepRandom(humanDelayRange.min, humanDelayRange.max)
-
-	// 检查是否没有评论
-	if cl.checkNoComments() {
-		return nil
-	}
-
-	for cl.stats.attempts = 0; cl.stats.attempts < maxAttempts; cl.stats.attempts++ {
-		logrus.Debugf("=== 尝试 %d/%d ===", cl.stats.attempts+1, maxAttempts)
-
-		if cl.checkComplete() {
-			return nil
-		}
-
-		if cl.shouldClickButtons() {
-			cl.clickButtonsWithRetry()
-		}
-
-		currentCount := getCommentCount(cl.page)
-		cl.updateState(currentCount)
-
-		if cl.shouldStopAtTarget(currentCount) {
-			return nil
-		}
-
-		cl.performScroll()
-		cl.handleStagnation()
-
-		time.Sleep(scrollInterval)
-	}
-
-	cl.performFinalSprint()
-	return nil
-}
-
-func (cl *commentLoader) calculateMaxAttempts() int {
-	if cl.config.MaxCommentItems > 0 {
-		return cl.config.MaxCommentItems * 3
-	}
-	return defaultMaxAttempts
-}
-
-func (cl *commentLoader) checkNoComments() bool {
-	if checkNoCommentsArea(cl.page) {
-		logrus.Infof("✓ 检测到无评论区域（这是一片荒地），跳过加载")
-		return true
-	}
-	return false
-}
-
-func (cl *commentLoader) checkComplete() bool {
-	if checkEndContainer(cl.page) {
-		currentCount := getCommentCount(cl.page)
-		logrus.Infof("✓ 检测到 'THE END' 元素，已滑动到底部")
-		sleepRandom(humanDelayRange.min, humanDelayRange.max)
-		logrus.Infof("✓ 加载完成: %d 条评论, 尝试次数: %d, 点击: %d, 跳过: %d",
-			currentCount, cl.stats.attempts+1, cl.stats.totalClicked, cl.stats.totalSkipped)
-		return true
-	}
-	return false
-}
-
-func (cl *commentLoader) shouldClickButtons() bool {
-	return cl.config.ClickMoreReplies && cl.stats.attempts%buttonClickInterval == 0
-}
-
-func (cl *commentLoader) clickButtonsWithRetry() {
-	clicked, skipped := clickShowMoreButtonsSmart(cl.page, cl.config.MaxRepliesThreshold)
-	if clicked > 0 || skipped > 0 {
-		cl.stats.totalClicked += clicked
-		cl.stats.totalSkipped += skipped
-		logrus.Infof("点击'更多': %d 个, 跳过: %d 个, 累计点击: %d, 累计跳过: %d",
-			clicked, skipped, cl.stats.totalClicked, cl.stats.totalSkipped)
-
-		sleepRandom(readTimeRange.min, readTimeRange.max)
-
-		// 重试一轮
-		clicked2, skipped2 := clickShowMoreButtonsSmart(cl.page, cl.config.MaxRepliesThreshold)
-		if clicked2 > 0 || skipped2 > 0 {
-			cl.stats.totalClicked += clicked2
-			cl.stats.totalSkipped += skipped2
-			logrus.Infof("第 2 轮: 点击 %d, 跳过 %d", clicked2, skipped2)
-			sleepRandom(shortReadRange.min, shortReadRange.max)
-		}
-	}
-}
-
-func (cl *commentLoader) updateState(currentCount int) {
-	totalCount := getTotalCommentCount(cl.page)
-	logrus.Debugf("当前评论: %d, 目标: %d", currentCount, totalCount)
-
-	if currentCount != cl.state.lastCount {
-		logrus.Infof("✓ 评论增加: %d -> %d (+%d)",
-			cl.state.lastCount, currentCount, currentCount-cl.state.lastCount)
-		cl.state.lastCount = currentCount
-		cl.state.stagnantChecks = 0
-	} else {
-		cl.state.stagnantChecks++
-		if cl.state.stagnantChecks%5 == 0 {
-			logrus.Debugf("评论停滞 %d 次", cl.state.stagnantChecks)
-		}
-	}
-}
-
-func (cl *commentLoader) shouldStopAtTarget(currentCount int) bool {
-	// 如果未设置最大评论数，或者还未达到目标，继续加载
-	if cl.config.MaxCommentItems <= 0 {
-		return false
-	}
-
-	// 如果已达到或超过目标评论数，立即停止
-	if currentCount >= cl.config.MaxCommentItems {
-		logrus.Infof("✓ 已达到目标评论数: %d/%d, 停止加载",
-			currentCount, cl.config.MaxCommentItems)
-		return true
-	}
-
-	return false
-}
-
-func (cl *commentLoader) performScroll() {
-	currentCount := getCommentCount(cl.page)
-	if currentCount > 0 {
-		scrollToLastComment(cl.page)
-		sleepRandom(postScrollRange.min, postScrollRange.max)
-	}
-
-	largeMode := cl.state.stagnantChecks >= largeScrollTrigger
-	pushCount := 1
-	if largeMode {
-		pushCount = 3 + rand.Intn(3)
-	}
-
-	_, scrollDelta, currentScrollTop := humanScroll(cl.page, cl.config.ScrollSpeed, largeMode, pushCount)
-
-	if scrollDelta < minScrollDelta || currentScrollTop == cl.state.lastScrollTop {
-		cl.state.stagnantChecks++
-		if cl.state.stagnantChecks%5 == 0 {
-			logrus.Debugf("滚动停滞 %d 次", cl.state.stagnantChecks)
-		}
-	} else {
-		cl.state.stagnantChecks = 0
-		cl.state.lastScrollTop = currentScrollTop
-	}
-}
-
-func (cl *commentLoader) handleStagnation() {
-	if cl.state.stagnantChecks >= stagnantLimit {
-		logrus.Infof("停滞过多，尝试大冲刺...")
-		humanScroll(cl.page, cl.config.ScrollSpeed, true, 10)
-		cl.state.stagnantChecks = 0
-
-		if checkEndContainer(cl.page) {
-			currentCount := getCommentCount(cl.page)
-			logrus.Infof("✓ 到达底部，评论数: %d", currentCount)
-		}
-	}
-}
-
-func (cl *commentLoader) performFinalSprint() {
-	logrus.Infof("达到最大尝试次数，最后冲刺...")
-	humanScroll(cl.page, cl.config.ScrollSpeed, true, finalSprintPushCount)
-
-	currentCount := getCommentCount(cl.page)
-	hasEnd := checkEndContainer(cl.page)
-	logrus.Infof("✓ 加载结束: %d 条评论, 点击: %d, 跳过: %d, 到达底部: %v",
-		currentCount, cl.stats.totalClicked, cl.stats.totalSkipped, hasEnd)
-}
-
-// ========== 工具函数 ==========
-
-func sleepRandom(minMs, maxMs int) {
-	if maxMs <= minMs {
-		time.Sleep(time.Duration(minMs) * time.Millisecond)
-		return
-	}
-	delay := time.Duration(minMs+rand.Intn(maxMs-minMs)) * time.Millisecond
-	time.Sleep(delay)
-}
-
-func getScrollInterval(speed string) time.Duration {
-	switch speed {
-	case "slow":
-		return time.Duration(1200+rand.Intn(300)) * time.Millisecond
-	case "fast":
-		return time.Duration(300+rand.Intn(100)) * time.Millisecond
-	default: // normal
-		return time.Duration(600+rand.Intn(200)) * time.Millisecond
-	}
-}
-
-// ========== 按钮点击 ==========
-
-func clickShowMoreButtonsSmart(page *rod.Page, maxRepliesThreshold int) (clicked, skipped int) {
-	elements, err := page.Elements(".show-more")
-	if err != nil {
-		return 0, 0
-	}
-
-	replyCountRegex := regexp.MustCompile(`展开\s*(\d+)\s*条回复`)
-	maxClick := maxClickPerRound + rand.Intn(maxClickPerRound)
-	clickedInRound := 0
-
-	for _, el := range elements {
-		if clickedInRound >= maxClick {
-			break
-		}
-
-		if !isElementClickable(el) {
-			continue
-		}
-
-		text, err := el.Text()
+		logrus.Warnf("导航+拦截方式失败: %v，尝试点击方式", err)
+		// 方案2: 回退到首页点击笔记卡片方式
+		result, err = f.fetchNoteViaClickAndCapture(page, feedID, xsecToken)
 		if err != nil {
-			continue
-		}
-
-		if shouldSkipButton(text, maxRepliesThreshold, replyCountRegex) {
-			skipped++
-			continue
-		}
-
-		if clickElementWithHumanBehavior(page, el, text) {
-			clicked++
-			clickedInRound++
+			logrus.Warnf("点击捕获方式失败: %v", err)
+			return nil, err
 		}
 	}
 
-	return clicked, skipped
+	return result, nil
 }
 
-func isElementClickable(el *rod.Element) bool {
-	visible, err := el.Visible()
-	if err != nil || !visible {
-		return false
+// fetchNoteViaNavigateAndCapture 通过 Vue Router push 导航到笔记页面，拦截 API 响应
+// 先确保页面在 XHS 域名下（SPA 已加载），然后用 $router.push 触发内部导航
+func (f *FeedDetailAction) fetchNoteViaNavigateAndCapture(page *rod.Page, feedID, xsecToken string) (*FeedDetailResponse, error) {
+	logrus.Infof("通过 Vue Router 导航获取笔记详情: feedID=%s", feedID)
+
+	// 确保页面在 XHS 域名下
+	currentURL := page.MustEval(`() => location.href`).String()
+	if !strings.Contains(currentURL, "xiaohongshu.com") {
+		page.MustNavigate("https://www.xiaohongshu.com")
+		page.MustWaitDOMStable()
+		sleepRandom(500, 1000)
 	}
 
-	box, err := el.Shape()
-	return err == nil && len(box.Quads) > 0
-}
+	// 设置 fetch/XHR 拦截器 + 通过 Vue Router 导航（带 xsec_token）
+	apiResult := page.MustEval(`(feedID, xsecToken) => {
+		return new Promise(async (resolve) => {
+			const captured = { urls: [], response: null };
+			const origFetch = window.fetch;
+			const origOpen = XMLHttpRequest.prototype.open;
+			const origSend = XMLHttpRequest.prototype.send;
+			const isFeedAPI = (url) => url.includes('/api/sns/web/v1/feed') || url.includes('/api/sns/web/v1/note');
 
-func shouldSkipButton(text string, threshold int, regex *regexp.Regexp) bool {
-	if threshold <= 0 {
-		return false
-	}
-
-	matches := regex.FindStringSubmatch(text)
-	if len(matches) > 1 {
-		if replyCount, err := strconv.Atoi(matches[1]); err == nil && replyCount > threshold {
-			logrus.Debugf("跳过'%s'（回复数 %d > 阈值 %d）", text, replyCount, threshold)
-			return true
-		}
-	}
-	return false
-}
-
-func clickElementWithHumanBehavior(page *rod.Page, el *rod.Element, text string) bool {
-	var clickSuccess bool
-
-	// 使用retry-go进行点击操作重试
-	err := retry.Do(
-		func() error {
-			// 滚动到元素
-			el.MustEval(`() => {
-				try {
-					this.scrollIntoView({behavior: 'smooth', block: 'center'});
-				} catch (e) {}
-			}`)
-
-			sleepRandom(reactionTimeRange.min, reactionTimeRange.max)
-
-			// 鼠标悬停
-			if box, err := el.Shape(); err == nil && len(box.Quads) > 0 {
-				x := float64(box.Quads[0][0]+box.Quads[0][4]) / 2
-				y := float64(box.Quads[0][1]+box.Quads[0][5]) / 2
-				page.Mouse.MustMoveTo(x, y)
-				sleepRandom(hoverTimeRange.min, hoverTimeRange.max)
-			}
-
-			// 点击
-			if err := el.Click(proto.InputMouseButtonLeft, 1); err != nil {
-				return err // 返回错误以触发重试
-			}
-
-			// 模拟人类阅读时间
-			sleepRandom(readTimeRange.min, readTimeRange.max)
-			clickSuccess = true
-			return nil
-		},
-		retry.Attempts(3),
-		retry.Delay(100*time.Millisecond),
-		retry.MaxJitter(200*time.Millisecond),
-		retry.OnRetry(func(n uint, err error) {
-			logrus.Debugf("点击重试 #%d: %s, 错误: %v", n, text, err)
-		}),
-	)
-
-	if err != nil {
-		logrus.Debugf("点击失败 '%s': %v", text, err)
-		return false
-	}
-
-	if clickSuccess {
-		logrus.Debugf("点击了'%s'", text)
-	}
-
-	return clickSuccess
-}
-
-// ========== 滚动相关 ==========
-
-func humanScroll(page *rod.Page, speed string, largeMode bool, pushCount int) (bool, int, int) {
-	beforeTop := getScrollTop(page)
-	viewportHeight := page.MustEval(`() => window.innerHeight`).Int()
-
-	baseRatio := getScrollRatio(speed)
-	if largeMode {
-		baseRatio *= 2.0
-	}
-
-	scrolled := false
-	actualDelta := 0
-	currentScrollTop := beforeTop
-
-	for i := 0; i < max(1, pushCount); i++ {
-		scrollDelta := calculateScrollDelta(viewportHeight, baseRatio)
-		page.MustEval(`(delta) => { window.scrollBy(0, delta); }`, scrollDelta)
-
-		sleepRandom(scrollWaitRange.min, scrollWaitRange.max)
-
-		currentScrollTop = getScrollTop(page)
-		deltaThisTime := currentScrollTop - beforeTop
-		actualDelta += deltaThisTime
-
-		if deltaThisTime > 5 {
-			scrolled = true
-		}
-
-		beforeTop = currentScrollTop
-
-		if i < pushCount-1 {
-			sleepRandom(humanDelayRange.min, humanDelayRange.max)
-		}
-	}
-
-	if !scrolled && pushCount > 0 {
-		page.MustEval(`() => window.scrollTo(0, document.body.scrollHeight)`)
-		sleepRandom(postScrollRange.min, postScrollRange.max)
-		currentScrollTop = getScrollTop(page)
-		actualDelta = currentScrollTop - beforeTop + actualDelta
-		scrolled = actualDelta > 5
-	}
-
-	if scrolled {
-		logrus.Debugf("滚动: %d -> %d (Δ%d, large=%v, push=%d)",
-			beforeTop-actualDelta, currentScrollTop, actualDelta, largeMode, pushCount)
-	}
-
-	return scrolled, actualDelta, currentScrollTop
-}
-
-func getScrollRatio(speed string) float64 {
-	switch speed {
-	case "slow":
-		return 0.5
-	case "fast":
-		return 0.9
-	default: // normal
-		return 0.7
-	}
-}
-
-func calculateScrollDelta(viewportHeight int, baseRatio float64) float64 {
-	scrollDelta := float64(viewportHeight) * (baseRatio + rand.Float64()*0.2)
-	if scrollDelta < 400 {
-		scrollDelta = 400
-	}
-	return scrollDelta + float64(rand.Intn(100)-50)
-}
-
-func scrollToCommentsArea(page *rod.Page) {
-	logrus.Info("滚动到评论区...")
-
-	// 先定位到评论区
-	if el, err := page.Timeout(2 * time.Second).Element(".comments-container"); err == nil {
-		el.MustScrollIntoView()
-	}
-	// 等待滚动完成
-	time.Sleep(500 * time.Millisecond)
-
-	// 触发一次小滚动，激活懒加载机制
-	smartScroll(page, 100)
-}
-
-// smartScroll 智能滚动：触发滚轮事件以正确触发懒加载
-func smartScroll(page *rod.Page, delta float64) {
-	page.MustEval(`(delta) => {
-		// 查找滚动目标元素
-		let targetElement = document.querySelector('.note-scroller') 
-			|| document.querySelector('.interaction-container') 
-			|| document.documentElement;
-		
-		// 触发滚轮事件（关键！这样才能触发懒加载）
-		const wheelEvent = new WheelEvent('wheel', {
-			deltaY: delta,
-			deltaMode: 0, // 像素模式
-			bubbles: true,
-			cancelable: true,
-			view: window
-		});
-		targetElement.dispatchEvent(wheelEvent);
-	}`, delta)
-}
-
-func scrollToLastComment(page *rod.Page) {
-	// 获取所有主评论元素
-	elements, err := page.Timeout(2 * time.Second).Elements(".parent-comment")
-	if err != nil || len(elements) == 0 {
-		return
-	}
-	// 滚动到最后一个评论
-	lastComment := elements[len(elements)-1]
-	lastComment.MustScrollIntoView()
-}
-
-// ========== DOM 查询 ==========
-
-func getScrollTop(page *rod.Page) int {
-	var result int
-
-	// 使用retry-go来处理可能的DOM查询失败
-	err := retry.Do(
-		func() error {
-			evalResult := page.MustEval(`() => {
-				return window.pageYOffset || document.documentElement.scrollTop || document.body.scrollTop || 0;
-			}`)
-
-			result = evalResult.Int()
-			return nil
-		},
-		retry.Attempts(3),
-		retry.Delay(100*time.Millisecond),
-		retry.MaxJitter(200*time.Millisecond),
-		retry.OnRetry(func(n uint, err error) {
-			logrus.Debugf("获取滚动位置重试 #%d: %v", n, err)
-		}),
-	)
-
-	if err != nil {
-		logrus.Warnf("获取滚动位置失败: %v", err)
-		return 0 // 失败时返回0
-	}
-
-	return result
-}
-
-func getCommentCount(page *rod.Page) int {
-	var result int
-
-	// 使用retry-go来处理可能的DOM查询失败
-	err := retry.Do(
-		func() error {
-			// 使用 Go 获取评论元素
-			elements, err := page.Timeout(2 * time.Second).Elements(".parent-comment")
-			if err != nil {
-				return err
-			}
-			result = len(elements)
-			return nil
-		},
-		retry.Attempts(3),
-		retry.Delay(100*time.Millisecond),
-		retry.MaxJitter(200*time.Millisecond),
-		retry.OnRetry(func(n uint, err error) {
-			logrus.Debugf("获取评论计数重试 #%d: %v", n, err)
-		}),
-	)
-
-	if err != nil {
-		logrus.Warnf("获取评论计数失败: %v", err)
-		return 0 // 失败时返回0
-	}
-
-	return result
-}
-
-func getTotalCommentCount(page *rod.Page) int {
-	var result int
-
-	// 使用retry-go来处理可能的DOM查询失败
-	err := retry.Do(
-		func() error {
-			// 使用 Go 获取总评论数元素
-			totalEl, err := page.Timeout(2 * time.Second).Element(".comments-container .total")
-			if err != nil {
-				return err
-			}
-
-			// 获取文本内容
-			text, err := totalEl.Text()
-			if err != nil {
-				return err
-			}
-
-			// 使用正则提取数字
-			re := regexp.MustCompile(`共(\d+)条评论`)
-			matches := re.FindStringSubmatch(text)
-			if len(matches) > 1 {
-				count, err := strconv.Atoi(matches[1])
-				if err != nil {
-					return err
+			// 拦截 fetch
+			window.fetch = function(...args) {
+				const result = origFetch.apply(this, args);
+				let url = typeof args[0] === 'string' ? args[0] : (args[0] instanceof Request ? args[0].url : '');
+				if (url.includes('/api/')) {
+					captured.urls.push('f:' + url.substring(0, 120));
+					if (isFeedAPI(url)) {
+						result.then(r => r.clone().text())
+						      .then(t => { if (t.length > 10 && !captured.response) captured.response = t; })
+						      .catch(() => {});
+					}
 				}
-				result = count
-			} else {
-				result = 0
+				return result;
+			};
+
+			// 拦截 XHR
+			XMLHttpRequest.prototype.open = function(m, url, ...r) { this.__u = url; return origOpen.call(this, m, url, ...r); };
+			XMLHttpRequest.prototype.send = function(body) {
+				const u = this.__u || '';
+				if (u.includes('/api/')) {
+					captured.urls.push('x:' + u.substring(0, 120));
+					if (isFeedAPI(u)) {
+						this.addEventListener('readystatechange', function() {
+							if (this.readyState === 4) {
+								try {
+									let text = '';
+									try { text = this.responseText; } catch(e) {
+										text = typeof this.response === 'string' ? this.response : JSON.stringify(this.response);
+									}
+									if (text && text.length > 10 && !captured.response) captured.response = text;
+								} catch(e) {}
+							}
+						});
+					}
+				}
+				return origSend.call(this, body);
+			};
+
+			// Vue Router SPA 内部导航
+			try {
+				const app = document.querySelector('#app')?.__vue_app__;
+				if (app && app.config.globalProperties.$router) {
+					app.config.globalProperties.$router.push({
+						path: '/explore/' + feedID,
+						query: { xsec_source: 'pc_feed', xsec_token: xsecToken }
+					});
+				}
+			} catch(e) {
+				captured.routerError = e.message;
 			}
 
-			return nil
+			// 等待 API 响应（最多 10 秒）
+			for (let i = 0; i < 100; i++) {
+				await new Promise(r => setTimeout(r, 100));
+				if (captured.response) break;
+			}
+
+			// 恢复拦截器
+			window.fetch = origFetch;
+			XMLHttpRequest.prototype.open = origOpen;
+			XMLHttpRequest.prototype.send = origSend;
+
+			if (captured.response) resolve(captured.response);
+			else resolve(JSON.stringify({
+				error: 'no_feed_response',
+				capturedURLs: captured.urls || []
+			}));
+		});
+	}`, feedID, xsecToken).String()
+
+	logrus.Infof("API 拦截结果长度: %d", len(apiResult))
+	if len(apiResult) > 500 {
+		logrus.Infof("API 拦截结果 (前 500): %s", apiResult[:500])
+	} else {
+		logrus.Infof("API 拦截结果: %s", apiResult)
+	}
+
+	// 关闭弹窗（Vue Router push 打开了笔记详情弹窗）
+	page.MustEval(`() => {
+		try {
+			const app = document.querySelector('#app')?.__vue_app__;
+			if (app && app.config.globalProperties.$router) {
+				app.config.globalProperties.$router.back();
+			}
+		} catch(e) {}
+	}`)
+	sleepRandom(300, 500)
+
+	return f.parseAPIResponse(apiResult, feedID)
+}
+
+// fetchNoteViaClickAndCapture 通过点击笔记卡片触发 XHS 内部 API 请求，拦截捕获响应
+// 适用于首页已有笔记卡片的场景（回退方案）
+func (f *FeedDetailAction) fetchNoteViaClickAndCapture(page *rod.Page, feedID, xsecToken string) (*FeedDetailResponse, error) {
+	logrus.Info("通过拦截 XHS 内部 API 调用获取笔记详情")
+
+	// 先关闭可能存在的弹窗（上一次调用遗留）
+	page.MustEval(`() => {
+		const closeBtn = document.querySelector('.close-circle, .note-detail-mask, [class*="close"]');
+		if (closeBtn) closeBtn.click();
+	}`)
+	page.MustEval(`() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))`)
+	sleepRandom(300, 500)
+
+	// 设置 fetch/XHR 拦截器（只捕获 feed 详情 API）
+	page.MustEval(`() => {
+		window.__xhsCaptured = { urls: [], response: null };
+		const orig = { fetch: window.fetch, open: XMLHttpRequest.prototype.open, send: XMLHttpRequest.prototype.send };
+		window.__xhsOrig = orig;
+
+		const isFeedAPI = (url) => url.includes('/api/sns/web/v1/feed') || url.includes('/api/sns/web/v1/note');
+
+		window.fetch = function(...args) {
+			const result = orig.fetch.apply(this, args);
+			let url = typeof args[0] === 'string' ? args[0] : (args[0] instanceof Request ? args[0].url : '');
+			if (url.includes('/api/')) {
+				window.__xhsCaptured.urls.push('f:' + url.substring(0, 120));
+				if (isFeedAPI(url)) {
+					result.then(r => r.clone().text())
+					      .then(t => { if (t.length > 100) window.__xhsCaptured.response = t; })
+					      .catch(() => {});
+				}
+			}
+			return result;
+		};
+		XMLHttpRequest.prototype.open = function(m, url, ...r) { this.__u = url; return orig.open.call(this, m, url, ...r); };
+		XMLHttpRequest.prototype.send = function(body) {
+			const u = this.__u || '';
+			if (u.includes('/api/')) {
+				window.__xhsCaptured.urls.push('x:' + u.substring(0, 120));
+				if (isFeedAPI(u)) {
+					this.addEventListener('load', function() {
+						if ((this.responseText||'').length > 100) window.__xhsCaptured.response = this.responseText;
+					});
+				}
+			}
+			return orig.send.call(this, body);
+		};
+	}`)
+
+	// 找到笔记卡片并点击
+	noteCardSelector := fmt.Sprintf(`a[href*="%s"]`, feedID)
+	el, err := page.Timeout(5 * time.Second).Element(noteCardSelector)
+	if err != nil {
+		logrus.Warnf("未找到目标笔记卡片 %s，尝试第一个", feedID)
+		el, err = page.Timeout(5 * time.Second).Element(`a[href*="/explore/"]`)
+	}
+
+	if err != nil {
+		f.restoreInterceptors(page)
+		return nil, fmt.Errorf("页面上没有可点击的笔记卡片: %w", err)
+	}
+
+	// 移除 href 防止页面导航，用 Rod 原生可信点击
+	el.MustEval(`() => {
+		this.__origHref = this.getAttribute('href');
+		this.removeAttribute('href');
+	}`)
+
+	section, sErr := el.Parent()
+	if sErr == nil {
+		section.MustScrollIntoView()
+		sleepRandom(200, 400)
+		if clickErr := section.Click(proto.InputMouseButtonLeft, 1); clickErr != nil {
+			logrus.Warnf("点击 section 失败: %v，尝试点击 a", clickErr)
+			el.MustScrollIntoView()
+			el.Click(proto.InputMouseButtonLeft, 1)
+		}
+	} else {
+		el.MustScrollIntoView()
+		sleepRandom(200, 400)
+		el.Click(proto.InputMouseButtonLeft, 1)
+	}
+
+	// 恢复 href
+	el.MustEval(`() => {
+		if (this.__origHref) this.setAttribute('href', this.__origHref);
+	}`)
+
+	// 等待 feed API 响应
+	apiResult := page.MustEval(`() => {
+		return new Promise(async (resolve) => {
+			for (let i = 0; i < 100; i++) {
+				await new Promise(r => setTimeout(r, 100));
+				if (window.__xhsCaptured && window.__xhsCaptured.response) break;
+			}
+			const cap = window.__xhsCaptured || {};
+			if (window.__xhsOrig) {
+				try { window.fetch = window.__xhsOrig.fetch; } catch(e) {}
+				try { XMLHttpRequest.prototype.open = window.__xhsOrig.open; } catch(e) {}
+				try { XMLHttpRequest.prototype.send = window.__xhsOrig.send; } catch(e) {}
+			}
+			delete window.__xhsCaptured;
+			delete window.__xhsOrig;
+			if (cap.response) resolve(cap.response);
+			else resolve(JSON.stringify({
+				error: 'no_feed_response',
+				capturedURLs: cap.urls || []
+			}));
+		});
+	}`).String()
+
+	logrus.Infof("API 拦截结果长度: %d", len(apiResult))
+	if len(apiResult) > 500 {
+		logrus.Infof("API 拦截结果 (前 500): %s", apiResult[:500])
+	} else {
+		logrus.Infof("API 拦截结果: %s", apiResult)
+	}
+
+	// 关闭笔记弹窗
+	page.MustEval(`() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))`)
+	sleepRandom(300, 500)
+
+	return f.parseAPIResponse(apiResult, feedID)
+}
+
+// restoreInterceptors 恢复被拦截的 fetch/XHR
+func (f *FeedDetailAction) restoreInterceptors(page *rod.Page) {
+	page.MustEval(`() => {
+		if (window.__xhsOrig) {
+			try { window.fetch = window.__xhsOrig.fetch; } catch(e) {}
+			try { XMLHttpRequest.prototype.open = window.__xhsOrig.open; } catch(e) {}
+			try { XMLHttpRequest.prototype.send = window.__xhsOrig.send; } catch(e) {}
+		}
+		delete window.__xhsCaptured;
+		delete window.__xhsOrig;
+	}`)
+}
+
+// parseSSRNoteDetail 解析 SSR 渲染的笔记详情（__INITIAL_STATE__ 中的 camelCase 数据）
+func (f *FeedDetailAction) parseSSRNoteDetail(ssrJSON string, feedID string) (*FeedDetailResponse, error) {
+	var noteData struct {
+		NoteID     string `json:"noteId"`
+		Title      string `json:"title"`
+		Desc       string `json:"desc"`
+		Type       string `json:"type"`
+		Time       int64  `json:"time"`
+		IPLocation string `json:"ipLocation"`
+		ImageList  []struct {
+			Width           int    `json:"width"`
+			Height          int    `json:"height"`
+			URLDefault      string `json:"urlDefault"`
+			URLPre          string `json:"urlPre"`
+			LivePhoto       bool   `json:"livePhoto,omitempty"`
+			URLDefaultSnake string `json:"url_default"`
+			URLPreSnake     string `json:"url_pre"`
+		} `json:"imageList"`
+		User struct {
+			UserID   string `json:"userId"`
+			Nickname string `json:"nickname"`
+			NickName string `json:"nickName"`
+			Avatar   string `json:"avatar"`
+		} `json:"user"`
+		InteractInfo struct {
+			Liked          bool   `json:"liked"`
+			LikedCount     string `json:"likedCount"`
+			SharedCount    string `json:"sharedCount"`
+			CommentCount   string `json:"commentCount"`
+			CollectedCount string `json:"collectedCount"`
+			Collected      bool   `json:"collected"`
+		} `json:"interactInfo"`
+	}
+
+	if err := json.Unmarshal([]byte(ssrJSON), &noteData); err != nil {
+		return nil, fmt.Errorf("SSR 数据解析失败: %w", err)
+	}
+
+	var images []DetailImageInfo
+	for _, img := range noteData.ImageList {
+		urlDef := img.URLDefault
+		if urlDef == "" {
+			urlDef = img.URLDefaultSnake
+		}
+		urlPre := img.URLPre
+		if urlPre == "" {
+			urlPre = img.URLPreSnake
+		}
+		images = append(images, DetailImageInfo{
+			Width:      img.Width,
+			Height:     img.Height,
+			URLDefault: urlDef,
+			URLPre:     urlPre,
+			LivePhoto:  img.LivePhoto,
+		})
+	}
+
+	nickname := noteData.User.Nickname
+	if nickname == "" {
+		nickname = noteData.User.NickName
+	}
+
+	note := FeedDetail{
+		NoteID:     noteData.NoteID,
+		Title:      noteData.Title,
+		Desc:       noteData.Desc,
+		Type:       noteData.Type,
+		Time:       noteData.Time,
+		IPLocation: noteData.IPLocation,
+		User: User{
+			UserID:   noteData.User.UserID,
+			Nickname: nickname,
+			Avatar:   noteData.User.Avatar,
 		},
-		retry.Attempts(3),
-		retry.Delay(100*time.Millisecond),
-		retry.MaxJitter(200*time.Millisecond),
-		retry.OnRetry(func(n uint, err error) {
-			logrus.Debugf("获取总评论计数重试 #%d: %v", n, err)
-		}),
-	)
-
-	if err != nil {
-		logrus.Warnf("获取总评论计数失败: %v", err)
-		return 0 // 失败时返回0
-	}
-
-	return result
-}
-
-func checkNoCommentsArea(page *rod.Page) bool {
-	// 查找无评论区域
-	noCommentsEl, err := page.Timeout(2 * time.Second).Element(".no-comments-text")
-	if err != nil {
-		// 未找到无评论元素，说明有评论或评论区正常
-		return false
-	}
-
-	// 获取文本内容
-	text, err := noCommentsEl.Text()
-	if err != nil {
-		return false
-	}
-
-	// 检查是否包含"这是一片荒地"等关键词
-	text = strings.TrimSpace(text)
-	return strings.Contains(text, "这是一片荒地")
-}
-
-func checkEndContainer(page *rod.Page) bool {
-	var result bool
-
-	// 使用retry-go来处理可能的DOM查询失败
-	err := retry.Do(
-		func() error {
-			// 使用 Go 查找结束容器
-			endEl, err := page.Timeout(2 * time.Second).Element(".end-container")
-			if err != nil {
-				// 未找到元素，说明未到底部
-				result = false
-				return nil
-			}
-
-			// 获取文本内容
-			text, err := endEl.Text()
-			if err != nil {
-				result = false
-				return nil
-			}
-
-			// 转换为大写并检查
-			textUpper := strings.ToUpper(strings.TrimSpace(text))
-			result = strings.Contains(textUpper, "THE END") || strings.Contains(textUpper, "THEEND")
-			return nil
+		InteractInfo: InteractInfo{
+			Liked:          noteData.InteractInfo.Liked,
+			LikedCount:     noteData.InteractInfo.LikedCount,
+			SharedCount:    noteData.InteractInfo.SharedCount,
+			CommentCount:   noteData.InteractInfo.CommentCount,
+			CollectedCount: noteData.InteractInfo.CollectedCount,
+			Collected:      noteData.InteractInfo.Collected,
 		},
-		retry.Attempts(3),
-		retry.Delay(100*time.Millisecond),
-		retry.MaxJitter(200*time.Millisecond),
-		retry.OnRetry(func(n uint, err error) {
-			logrus.Debugf("检查结束容器重试 #%d: %v", n, err)
-		}),
-	)
-
-	if err != nil {
-		logrus.Warnf("检查结束容器失败: %v", err)
-		return false // 失败时返回false
+		ImageList: images,
+	}
+	if note.NoteID == "" {
+		note.NoteID = feedID
 	}
 
-	return result
+	logrus.Infof("SSR 获取成功: title=%q, desc_len=%d, images=%d",
+		note.Title, len(note.Desc), len(note.ImageList))
+
+	return &FeedDetailResponse{Note: note}, nil
 }
 
-// ========== 页面检查 ==========
+// parseAPIResponse 解析 XHS API 响应（snake_case 字段）
+func (f *FeedDetailAction) parseAPIResponse(apiResult string, feedID string) (*FeedDetailResponse, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(apiResult), &raw); err != nil {
+		return nil, fmt.Errorf("API 响应解析失败: %w", err)
+	}
 
+	// 检查错误
+	if errMsg, ok := raw["error"]; ok {
+		var errStr string
+		json.Unmarshal(errMsg, &errStr)
+		return nil, fmt.Errorf("API 错误: %s", errStr)
+	}
+
+	var apiResp struct {
+		Code    int    `json:"code"`
+		Success bool   `json:"success"`
+		Msg     string `json:"msg"`
+		Data    struct {
+			Items []struct {
+				ID       string          `json:"id"`
+				NoteCard json.RawMessage `json:"note_card"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(apiResult), &apiResp); err != nil {
+		return nil, fmt.Errorf("API 结构解析失败: %w", err)
+	}
+
+	// 300031 = 笔记已删除或不可用
+	if apiResp.Code == 300031 {
+		return nil, fmt.Errorf("笔记不可用(已删除): code=%d, msg=%s", apiResp.Code, apiResp.Msg)
+	}
+
+	if !apiResp.Success && apiResp.Code != 0 {
+		return nil, fmt.Errorf("API 返回错误: code=%d, msg=%s", apiResp.Code, apiResp.Msg)
+	}
+
+	if len(apiResp.Data.Items) == 0 {
+		return nil, fmt.Errorf("API 返回空数据")
+	}
+
+	logrus.Infof("note_card 原始 (前 500): %s", string(apiResp.Data.Items[0].NoteCard)[:min(500, len(apiResp.Data.Items[0].NoteCard))])
+
+	// 解析 note_card（XHS API 返回 snake_case）
+	var noteCard struct {
+		NoteID     string `json:"note_id"`
+		Title      string `json:"title"`
+		Desc       string `json:"desc"`
+		Type       string `json:"type"`
+		Time       int64  `json:"time"`
+		IPLocation string `json:"ip_location"`
+		ImageList  []struct {
+			Width      int    `json:"width"`
+			Height     int    `json:"height"`
+			URLDefault string `json:"url_default"`
+			URLPre     string `json:"url_pre"`
+			LivePhoto  bool   `json:"live_photo,omitempty"`
+		} `json:"image_list"`
+		User struct {
+			UserID   string `json:"user_id"`
+			Nickname string `json:"nickname"`
+			NickName string `json:"nick_name"`
+			Avatar   string `json:"avatar"`
+		} `json:"user"`
+		InteractInfo struct {
+			Liked          bool   `json:"liked"`
+			LikedCount     string `json:"liked_count"`
+			ShareCount     string `json:"share_count"`
+			CommentCount   string `json:"comment_count"`
+			CollectedCount string `json:"collected_count"`
+			Collected      bool   `json:"collected"`
+		} `json:"interact_info"`
+	}
+	if err := json.Unmarshal(apiResp.Data.Items[0].NoteCard, &noteCard); err != nil {
+		return nil, fmt.Errorf("note_card 解析失败: %w", err)
+	}
+
+	// 映射 snake_case -> Go types
+	var images []DetailImageInfo
+	for _, img := range noteCard.ImageList {
+		images = append(images, DetailImageInfo{
+			Width:      img.Width,
+			Height:     img.Height,
+			URLDefault: img.URLDefault,
+			URLPre:     img.URLPre,
+			LivePhoto:  img.LivePhoto,
+		})
+	}
+
+	nickname := noteCard.User.Nickname
+	if nickname == "" {
+		nickname = noteCard.User.NickName
+	}
+
+	note := FeedDetail{
+		NoteID:     noteCard.NoteID,
+		Title:      noteCard.Title,
+		Desc:       noteCard.Desc,
+		Type:       noteCard.Type,
+		Time:       noteCard.Time,
+		IPLocation: noteCard.IPLocation,
+		User: User{
+			UserID:   noteCard.User.UserID,
+			Nickname: nickname,
+			Avatar:   noteCard.User.Avatar,
+		},
+		InteractInfo: InteractInfo{
+			Liked:          noteCard.InteractInfo.Liked,
+			LikedCount:     noteCard.InteractInfo.LikedCount,
+			SharedCount:    noteCard.InteractInfo.ShareCount,
+			CommentCount:   noteCard.InteractInfo.CommentCount,
+			CollectedCount: noteCard.InteractInfo.CollectedCount,
+			Collected:      noteCard.InteractInfo.Collected,
+		},
+		ImageList: images,
+	}
+	if note.NoteID == "" {
+		note.NoteID = apiResp.Data.Items[0].ID
+	}
+	if note.NoteID == "" {
+		note.NoteID = feedID
+	}
+
+	logrus.Infof("API 获取成功: title=%q, desc_len=%d, images=%d",
+		note.Title, len(note.Desc), len(note.ImageList))
+
+	return &FeedDetailResponse{Note: note}, nil
+}
+
+// ========== 共享工具函数（comment_feed.go, like_favorite.go 也用） ==========
+
+func makeFeedDetailURL(feedID, xsecToken string) string {
+	return fmt.Sprintf("https://www.xiaohongshu.com/explore/%s?xsec_token=%s&xsec_source=pc_feed", feedID, xsecToken)
+}
+
+// checkPageAccessible 检查笔记页面是否可访问（已删除、违规等）
 func checkPageAccessible(page *rod.Page) error {
 	time.Sleep(500 * time.Millisecond)
 
-	// 查找错误提示容器
 	wrapperEl, err := page.Timeout(2 * time.Second).Element(".access-wrapper, .error-wrapper, .not-found-wrapper, .blocked-wrapper")
 	if err != nil {
-		// 未找到错误容器，说明页面可访问
 		return nil
 	}
 
-	// 获取文本内容
 	text, err := wrapperEl.Text()
 	if err != nil {
-		// 无法获取文本，假设页面可访问
 		return nil
 	}
 
-	// 检查关键词
 	keywords := []string{
-		"当前笔记暂时无法浏览",
-		"该内容因违规已被删除",
-		"该笔记已被删除",
-		"内容不存在",
-		"笔记不存在",
-		"已失效",
-		"私密笔记",
-		"仅作者可见",
-		"因用户设置，你无法查看",
-		"因违规无法查看",
+		"当前笔记暂时无法浏览", "该内容因违规已被删除", "该笔记已被删除",
+		"内容不存在", "笔记不存在", "已失效", "私密笔记",
+		"仅作者可见", "因用户设置，你无法查看", "因违规无法查看",
 	}
-
 	for _, kw := range keywords {
 		if strings.Contains(text, kw) {
 			logrus.Warnf("笔记不可访问: %s", kw)
@@ -791,7 +575,6 @@ func checkPageAccessible(page *rod.Page) error {
 		}
 	}
 
-	// 如果有文本但不匹配关键词，返回未知错误
 	trimmedText := strings.TrimSpace(text)
 	if trimmedText != "" {
 		logrus.Warnf("笔记不可访问（未知原因）: %s", trimmedText)
@@ -801,67 +584,74 @@ func checkPageAccessible(page *rod.Page) error {
 	return nil
 }
 
-// ========== 数据提取 ==========
-
-func (f *FeedDetailAction) extractFeedDetail(page *rod.Page, feedID string) (*FeedDetailResponse, error) {
-	var result string
-
-	// 使用retry-go来处理可能的DOM查询失败
-	err := retry.Do(
-		func() error {
-			evalResult := page.MustEval(`() => {
-				if (window.__INITIAL_STATE__ &&
-					window.__INITIAL_STATE__.note &&
-					window.__INITIAL_STATE__.note.noteDetailMap) {
-					const noteDetailMap = window.__INITIAL_STATE__.note.noteDetailMap;
-					return JSON.stringify(noteDetailMap);
-				}
-				return "";
-			}`).String()
-
-			if evalResult != "" {
-				result = evalResult
-				return nil
-			}
-			return fmt.Errorf("无法获取初始状态数据")
-		},
-		retry.Attempts(3),
-		retry.Delay(200*time.Millisecond),
-		retry.MaxJitter(300*time.Millisecond),
-		retry.OnRetry(func(n uint, err error) {
-			logrus.Debugf("提取Feed详情重试 #%d: %v", n, err)
-		}),
-	)
-
-	if err != nil {
-		logrus.Errorf("提取Feed详情失败: %v", err)
-		return nil, fmt.Errorf("提取Feed详情失败: %w", err)
+// scrollToCommentsArea 滚动到评论区
+func scrollToCommentsArea(page *rod.Page) {
+	logrus.Info("滚动到评论区...")
+	if el, err := page.Timeout(2 * time.Second).Element(".comments-container"); err == nil {
+		el.MustScrollIntoView()
 	}
-
-	if result == "" {
-		return nil, errors.ErrNoFeedDetail
-	}
-
-	var noteDetailMap map[string]struct {
-		Note     FeedDetail  `json:"note"`
-		Comments CommentList `json:"comments"`
-	}
-
-	if err := json.Unmarshal([]byte(result), &noteDetailMap); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal noteDetailMap: %w", err)
-	}
-
-	noteDetail, exists := noteDetailMap[feedID]
-	if !exists {
-		return nil, fmt.Errorf("feed %s not found in noteDetailMap", feedID)
-	}
-
-	return &FeedDetailResponse{
-		Note:     noteDetail.Note,
-		Comments: noteDetail.Comments,
-	}, nil
+	time.Sleep(500 * time.Millisecond)
+	// 触发一次小滚动，激活懒加载
+	page.MustEval(`(delta) => {
+		let target = document.querySelector('.note-scroller')
+			|| document.querySelector('.interaction-container')
+			|| document.documentElement;
+		target.dispatchEvent(new WheelEvent('wheel', {
+			deltaY: delta, deltaMode: 0, bubbles: true, cancelable: true, view: window
+		}));
+	}`, 100)
 }
 
-func makeFeedDetailURL(feedID, xsecToken string) string {
-	return fmt.Sprintf("https://www.xiaohongshu.com/explore/%s?xsec_token=%s&xsec_source=pc_feed", feedID, xsecToken)
+// checkEndContainer 检查是否到达评论底部（THE END）
+func checkEndContainer(page *rod.Page) bool {
+	var result bool
+	retry.Do(
+		func() error {
+			endEl, err := page.Timeout(2 * time.Second).Element(".end-container")
+			if err != nil {
+				result = false
+				return nil
+			}
+			text, err := endEl.Text()
+			if err != nil {
+				result = false
+				return nil
+			}
+			textUpper := strings.ToUpper(strings.TrimSpace(text))
+			result = strings.Contains(textUpper, "THE END") || strings.Contains(textUpper, "THEEND")
+			return nil
+		},
+		retry.Attempts(3),
+		retry.Delay(100*time.Millisecond),
+	)
+	return result
+}
+
+// getCommentCount 获取当前已加载的评论数量
+func getCommentCount(page *rod.Page) int {
+	var result int
+	retry.Do(
+		func() error {
+			elements, err := page.Timeout(2 * time.Second).Elements(".parent-comment")
+			if err != nil {
+				return err
+			}
+			result = len(elements)
+			return nil
+		},
+		retry.Attempts(3),
+		retry.Delay(100*time.Millisecond),
+	)
+	return result
+}
+
+// ========== 内部工具函数 ==========
+
+func sleepRandom(minMs, maxMs int) {
+	if maxMs <= minMs {
+		time.Sleep(time.Duration(minMs) * time.Millisecond)
+		return
+	}
+	delay := time.Duration(minMs+rand.Intn(maxMs-minMs)) * time.Millisecond
+	time.Sleep(delay)
 }
